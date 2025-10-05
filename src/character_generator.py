@@ -73,46 +73,75 @@ class CharacterGenerator:
             raise
     
     def _load_local_models(self):
-        """Load local Stable Diffusion models."""
-        try:
-            if "xl" in self.model_name.lower():
-                self.pipeline = StableDiffusionXLPipeline.from_pretrained(
-                    self.model_name,
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
-                    use_safetensors=True
-                )
-            else:
-                self.pipeline = StableDiffusionPipeline.from_pretrained(
-                    self.model_name,
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
-                    use_safetensors=True
-                )
-            
-            self.pipeline = self.pipeline.to(self.device)
-            
-            # Load ControlNet for consistency
+        """Load local Stable Diffusion models with fallback mechanisms."""
+        # List of models to try in order of preference
+        model_candidates = [
+            self.model_name,
+            "runwayml/stable-diffusion-v1-5",  # Reliable fallback
+            "stabilityai/stable-diffusion-2-1",  # Alternative fallback
+            "CompVis/stable-diffusion-v1-4"  # Last resort
+        ]
+        
+        for model_candidate in model_candidates:
             try:
-                controlnet = ControlNetModel.from_pretrained(
-                    "lllyasviel/sd-controlnet-canny",
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
-                )
-                self.controlnet_pipeline = StableDiffusionControlNetPipeline.from_pretrained(
-                    self.model_name,
-                    controlnet=controlnet,
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
-                ).to(self.device)
+                logger.info(f"Attempting to load model: {model_candidate}")
+                
+                if "xl" in model_candidate.lower():
+                    self.pipeline = StableDiffusionXLPipeline.from_pretrained(
+                        model_candidate,
+                        torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                        use_safetensors=True,
+                        local_files_only=False,  # Allow downloading
+                        resume_download=True  # Resume interrupted downloads
+                    )
+                else:
+                    self.pipeline = StableDiffusionPipeline.from_pretrained(
+                        model_candidate,
+                        torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                        use_safetensors=True,
+                        local_files_only=False,
+                        resume_download=True
+                    )
+                
+                self.pipeline = self.pipeline.to(self.device)
+                logger.info(f"Successfully loaded model: {model_candidate}")
+                break
+                
             except Exception as e:
-                logger.warning(f"ControlNet not available: {e}")
-            
-            # Load img2img pipeline for consistency
-            self.img2img_pipeline = StableDiffusionImg2ImgPipeline.from_pretrained(
-                self.model_name,
+                logger.warning(f"Failed to load {model_candidate}: {e}")
+                if model_candidate == model_candidates[-1]:  # Last candidate
+                    logger.error("All model loading attempts failed")
+                    raise RuntimeError(f"Could not load any Stable Diffusion model. Last error: {e}")
+                continue
+        
+        # Load ControlNet for consistency (optional)
+        try:
+            logger.info("Loading ControlNet for character consistency...")
+            controlnet = ControlNetModel.from_pretrained(
+                "lllyasviel/sd-controlnet-canny",
+                torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                local_files_only=False,
+                resume_download=True
+            )
+            self.controlnet_pipeline = StableDiffusionControlNetPipeline.from_pretrained(
+                model_candidate,  # Use the successfully loaded model
+                controlnet=controlnet,
                 torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
             ).to(self.device)
-            
+            logger.info("ControlNet loaded successfully")
         except Exception as e:
-            logger.error(f"Failed to load local models: {e}")
-            raise
+            logger.warning(f"ControlNet not available: {e}")
+        
+        # Load img2img pipeline for consistency (optional)
+        try:
+            logger.info("Loading img2img pipeline...")
+            self.img2img_pipeline = StableDiffusionImg2ImgPipeline.from_pretrained(
+                model_candidate,  # Use the successfully loaded model
+                torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
+            ).to(self.device)
+            logger.info("Img2img pipeline loaded successfully")
+        except Exception as e:
+            logger.warning(f"Img2img pipeline not available: {e}")
     
     def _setup_api_models(self):
         """Setup API-based models."""
@@ -291,33 +320,58 @@ class CharacterGenerator:
             return None
     
     def _generate_api(self, prompt: str, negative_prompt: str) -> Optional[Image.Image]:
-        """Generate image using API."""
-        try:
-            # Use HuggingFace Inference API
-            api_url = f"https://api-inference.huggingface.co/models/{self.model_name}"
-            headers = {"Authorization": f"Bearer {self.api_key}"}
-            
-            payload = {
-                "inputs": prompt,
-                "parameters": {
-                    "negative_prompt": negative_prompt,
-                    "width": config.model.image_resolution,
-                    "height": config.model.image_resolution,
-                    "num_inference_steps": 20,
-                    "guidance_scale": 7.5
+        """Generate image using API with timeout and retry logic."""
+        import io
+        
+        # List of API endpoints to try
+        api_endpoints = [
+            f"https://api-inference.huggingface.co/models/{self.model_name}",
+            "https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5",
+            "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-2-1"
+        ]
+        
+        for api_url in api_endpoints:
+            try:
+                logger.info(f"Attempting API generation with: {api_url}")
+                headers = {"Authorization": f"Bearer {self.api_key}"}
+                
+                payload = {
+                    "inputs": prompt,
+                    "parameters": {
+                        "negative_prompt": negative_prompt,
+                        "width": config.model.image_resolution,
+                        "height": config.model.image_resolution,
+                        "num_inference_steps": 20,
+                        "guidance_scale": 7.5
+                    }
                 }
-            }
-            
-            response = requests.post(api_url, headers=headers, json=payload)
-            response.raise_for_status()
-            
-            # Convert response to PIL Image
-            image = Image.open(io.BytesIO(response.content))
-            return image
-            
-        except Exception as e:
-            logger.error(f"API generation failed: {e}")
-            return None
+                
+                # Add timeout and retry logic
+                response = requests.post(
+                    api_url, 
+                    headers=headers, 
+                    json=payload,
+                    timeout=config.api.request_timeout
+                )
+                response.raise_for_status()
+                
+                # Convert response to PIL Image
+                image = Image.open(io.BytesIO(response.content))
+                logger.info(f"API generation successful with: {api_url}")
+                return image
+                
+            except requests.exceptions.Timeout:
+                logger.warning(f"Timeout for API endpoint: {api_url}")
+                continue
+            except requests.exceptions.RequestException as e:
+                logger.warning(f"API request failed for {api_url}: {e}")
+                continue
+            except Exception as e:
+                logger.warning(f"Unexpected error for {api_url}: {e}")
+                continue
+        
+        logger.error("All API generation attempts failed")
+        return None
     
     def _create_reference_sheet(self, character_id: str, name: str, 
                               views: List[CharacterView], output_dir: Path) -> str:

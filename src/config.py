@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
 from dotenv import load_dotenv
+from loguru import logger
 
 # Load environment variables
 load_dotenv()
@@ -18,12 +19,12 @@ load_dotenv()
 class ModelConfig:
     """Configuration for AI models."""
     video_model: str = "open-sora"
-    image_model: str = "stabilityai/stable-diffusion-xl-base-1.0"
+    image_model: str = "runwayml/stable-diffusion-v1-5"
     face_model: str = "Facenet"
     nlp_model: str = "en_core_web_sm"
     
     # Model parameters
-    image_resolution: int = 1024
+    image_resolution: int = 512
     video_quality: str = "high"
     max_frames: int = 120
     fps: int = 24
@@ -220,6 +221,11 @@ class Config:
     def get_video_path(self, video_id: str) -> str:
         """Get path for generated videos."""
         return os.path.join(self.paths.videos_dir, f"video_{video_id}")
+    
+    def reload(self):
+        """Reload configuration from environment and files."""
+        self._load_from_env()
+        logger.info("Configuration reloaded from environment variables")
 
 
 # Global configuration instance

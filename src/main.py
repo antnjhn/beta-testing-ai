@@ -19,12 +19,12 @@ from rich.panel import Panel
 # Add src directory to path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from config import config
-from database import db_manager
-from script_parser import ScriptParser
-from character_generator import CharacterGenerator
-from storyboard_analyzer import StoryboardAnalyzer
-from video_generator import VideoGenerator
+from .config import config
+from .database import db_manager
+from .script_parser import ScriptParser
+from .character_generator import CharacterGenerator
+from .storyboard_analyzer import StoryboardAnalyzer
+from .video_generator import VideoGenerator
 
 console = Console()
 

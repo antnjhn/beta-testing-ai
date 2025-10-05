@@ -14,6 +14,8 @@ from spacy.tokens import Span
 import nltk
 from nltk.sentiment import SentimentIntensityAnalyzer
 from loguru import logger
+import PyPDF2
+import pdfplumber
 
 # Download required NLTK data
 try:
@@ -80,7 +82,7 @@ class ScriptParser:
         self._setup_patterns()
         
         # Character name patterns (uppercase, common names)
-        self.character_pattern = re.compile(r'^[A-Z][A-Z\s]+$')
+        self.character_pattern = re.compile(r'^[A-Z][A-Z\s\.\-\']+$')
         self.dialogue_pattern = re.compile(r'^[A-Z][A-Z\s]+:\s*(.+)$')
         
         # Scene header patterns
@@ -137,12 +139,48 @@ class ScriptParser:
         return characters, scenes
     
     def _read_script_file(self, script_path: str) -> str:
-        """Read script file and return content."""
+        """Read script file and return content. Supports TXT and PDF files."""
         try:
-            with open(script_path, 'r', encoding='utf-8') as f:
-                return f.read()
+            file_path = Path(script_path)
+            file_extension = file_path.suffix.lower()
+            
+            if file_extension == '.pdf':
+                return self._read_pdf_file(script_path)
+            else:
+                # Default to text file
+                with open(script_path, 'r', encoding='utf-8') as f:
+                    return f.read()
         except Exception as e:
             logger.error(f"Error reading script file: {e}")
+            return ""
+    
+    def _read_pdf_file(self, pdf_path: str) -> str:
+        """Extract text from PDF file using multiple methods for better accuracy."""
+        text_content = ""
+        
+        # Method 1: Try pdfplumber (better for complex layouts)
+        try:
+            with pdfplumber.open(pdf_path) as pdf:
+                for page in pdf.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        text_content += page_text + "\n"
+                logger.info(f"Successfully extracted text from PDF using pdfplumber: {pdf_path}")
+                return text_content
+        except Exception as e:
+            logger.warning(f"pdfplumber failed for {pdf_path}: {e}")
+        
+        # Method 2: Fallback to PyPDF2
+        try:
+            with open(pdf_path, 'rb') as file:
+                pdf_reader = PyPDF2.PdfReader(file)
+                for page_num in range(len(pdf_reader.pages)):
+                    page = pdf_reader.pages[page_num]
+                    text_content += page.extract_text() + "\n"
+                logger.info(f"Successfully extracted text from PDF using PyPDF2: {pdf_path}")
+                return text_content
+        except Exception as e:
+            logger.error(f"PyPDF2 also failed for {pdf_path}: {e}")
             return ""
     
     def _extract_scenes(self, script_text: str) -> List[SceneInfo]:
@@ -151,6 +189,7 @@ class ScriptParser:
         lines = script_text.split('\n')
         current_scene = None
         scene_number = 0
+        last_character = None
         
         for line_num, line in enumerate(lines):
             line = line.strip()
@@ -181,13 +220,14 @@ class ScriptParser:
                     time_of_day="",
                     location=""
                 )
+                last_character = None
                 
                 # Extract setting and time from header
                 self._extract_scene_metadata(current_scene, line)
             
             elif current_scene:
-                # Process scene content
-                self._process_scene_line(current_scene, line, line_num)
+                # Process scene content with character tracking
+                last_character = self._process_scene_line(current_scene, line, line_num, last_character)
         
         # Add final scene
         if current_scene:
@@ -220,25 +260,27 @@ class ScriptParser:
         elif 'EXT.' in header_upper or 'EXTERIOR' in header_upper:
             scene.setting = 'EXTERIOR'
     
-    def _process_scene_line(self, scene: SceneInfo, line: str, line_num: int):
+    def _process_scene_line(self, scene: SceneInfo, line: str, line_num: int, last_character: str = None):
         """Process a line within a scene."""
-        # Check for dialogue
-        dialogue_match = self.dialogue_pattern.match(line)
-        if dialogue_match:
-            character_name = line.split(':')[0].strip()
-            dialogue_text = dialogue_match.group(1).strip()
-            
+        # Check for character name (uppercase, standalone)
+        if self.character_pattern.match(line) and not line.startswith('('):
+            # This is a character name - return it for the next line
+            return line.strip()
+        
+        # Check for dialogue (if we have a character from previous line)
+        if last_character and line and not line.startswith('(') and not line.startswith('#'):
+            # This is dialogue for the last character
             scene.dialogue.append({
-                "character": character_name,
-                "text": dialogue_text
+                "character": last_character,
+                "text": line.strip()
             })
             
             # Add character to scene
-            if character_name not in scene.characters_present:
-                scene.characters_present.append(character_name)
+            if last_character not in scene.characters_present:
+                scene.characters_present.append(last_character)
             
             # Analyze dialogue sentiment
-            sentiment = self.sentiment_analyzer.polarity_scores(dialogue_text)
+            sentiment = self.sentiment_analyzer.polarity_scores(line.strip())
             if sentiment['compound'] > 0.1:
                 scene.emotions.append('positive')
             elif sentiment['compound'] < -0.1:
@@ -246,7 +288,7 @@ class ScriptParser:
             else:
                 scene.emotions.append('neutral')
             
-            return
+            return None  # Clear the last character after processing dialogue
         
         # Check for action (parentheticals)
         if line.startswith('(') and line.endswith(')'):
@@ -260,18 +302,21 @@ class ScriptParser:
                 if emotion in action_text.lower():
                     scene.emotions.append(emotion)
             
-            return
+            return last_character  # Keep the last character for dialogue
         
         # Check for camera directions
         camera_keywords = ['CLOSE-UP', 'WIDE SHOT', 'MEDIUM SHOT', 'OVER-THE-SHOULDER', 
                           'POV', 'CAMERA', 'TRACKING', 'PAN', 'TILT', 'ZOOM']
         if any(keyword in line.upper() for keyword in camera_keywords):
             scene.camera_notes.append(line)
-            return
+            return None  # Clear last character
         
         # Otherwise, treat as scene description
         if line and not line.startswith('#'):  # Ignore comments
             scene.description += line + ' '
+            return None  # Clear last character
+        
+        return last_character  # Return the last character unchanged
     
     def _extract_characters(self, scenes: List[SceneInfo]) -> List[CharacterInfo]:
         """Extract character information from scenes."""

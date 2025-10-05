@@ -86,24 +86,43 @@ class VideoGenerator:
             raise
     
     def _load_local_models(self):
-        """Load local video generation models."""
-        try:
-            if self.model_name == "open-sora":
-                # Load Open-Sora model (if available)
-                self.pipeline = self._load_open_sora()
-            elif "stable-diffusion" in self.model_name.lower():
-                # Use Stable Diffusion for image-to-video
-                self.pipeline = StableDiffusionPipeline.from_pretrained(
-                    self.model_name,
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
-                ).to(self.device)
-            else:
-                # Default to a video generation pipeline
-                self.pipeline = self._load_default_video_model()
+        """Load local video generation models with fallback mechanisms."""
+        # List of models to try in order of preference
+        model_candidates = [
+            self.model_name,
+            "runwayml/stable-diffusion-v1-5",  # Reliable fallback
+            "stabilityai/stable-diffusion-2-1",  # Alternative fallback
+            "CompVis/stable-diffusion-v1-4"  # Last resort
+        ]
+        
+        for model_candidate in model_candidates:
+            try:
+                logger.info(f"Attempting to load video model: {model_candidate}")
                 
-        except Exception as e:
-            logger.error(f"Failed to load local models: {e}")
-            raise
+                if model_candidate == "open-sora":
+                    # Load Open-Sora model (if available)
+                    self.pipeline = self._load_open_sora()
+                elif "stable-diffusion" in model_candidate.lower():
+                    # Use Stable Diffusion for image-to-video
+                    self.pipeline = StableDiffusionPipeline.from_pretrained(
+                        model_candidate,
+                        torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                        local_files_only=False,
+                        resume_download=True
+                    ).to(self.device)
+                else:
+                    # Default to a video generation pipeline
+                    self.pipeline = self._load_default_video_model()
+                
+                logger.info(f"Successfully loaded video model: {model_candidate}")
+                break
+                
+            except Exception as e:
+                logger.warning(f"Failed to load {model_candidate}: {e}")
+                if model_candidate == model_candidates[-1]:  # Last candidate
+                    logger.error("All video model loading attempts failed")
+                    raise RuntimeError(f"Could not load any video generation model. Last error: {e}")
+                continue
     
     def _load_open_sora(self):
         """Load Open-Sora model for video generation."""
@@ -117,12 +136,27 @@ class VideoGenerator:
             return self._load_default_video_model()
     
     def _load_default_video_model(self):
-        """Load default video generation model."""
-        # For now, use Stable Diffusion as fallback
-        return StableDiffusionPipeline.from_pretrained(
+        """Load default video generation model with fallback."""
+        fallback_models = [
             "runwayml/stable-diffusion-v1-5",
-            torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
-        ).to(self.device)
+            "stabilityai/stable-diffusion-2-1",
+            "CompVis/stable-diffusion-v1-4"
+        ]
+        
+        for model_name in fallback_models:
+            try:
+                logger.info(f"Loading default video model: {model_name}")
+                return StableDiffusionPipeline.from_pretrained(
+                    model_name,
+                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                    local_files_only=False,
+                    resume_download=True
+                ).to(self.device)
+            except Exception as e:
+                logger.warning(f"Failed to load default model {model_name}: {e}")
+                continue
+        
+        raise RuntimeError("Could not load any default video generation model")
     
     def _setup_api_models(self):
         """Setup API-based video generation."""

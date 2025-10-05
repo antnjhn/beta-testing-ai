@@ -158,6 +158,26 @@ class DatabaseManager:
                 project.status = status
                 project.updated_at = datetime.utcnow()
                 session.commit()
+
+    def update_project_script_path(self, project_id: int, script_path: str):
+        """Update the stored script path for a project."""
+        with self.get_session() as session:
+            project = session.query(Project).filter(Project.id == project_id).first()
+            if project:
+                project.script_path = script_path
+                project.updated_at = datetime.utcnow()
+                session.commit()
+
+    def update_project_config(self, project_id: int, config_data: Dict):
+        """Update the project's config JSON (merge with existing)."""
+        with self.get_session() as session:
+            project = session.query(Project).filter(Project.id == project_id).first()
+            if project:
+                current = project.config or {}
+                current.update(config_data or {})
+                project.config = current
+                project.updated_at = datetime.utcnow()
+                session.commit()
     
     def list_projects(self) -> List[Project]:
         """List all projects."""
