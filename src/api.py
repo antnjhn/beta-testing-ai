@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import time
 import threading
-from typing import Dict, Any
+from typing import Dict, Any, List
 
 from .config import config
 from .database import db_manager
@@ -93,7 +93,11 @@ def _run_real_pipeline(project_id: int, storyboard_path: str = None):
 
 
 @app.post("/api/projects")
-async def create_project(name: str = Form(...), script: UploadFile = File(...), storyboard: UploadFile = File(None)) -> Dict[str, Any]:
+async def create_project(
+    name: str = Form(...), 
+    script: UploadFile = File(...), 
+    storyboards: List[UploadFile] = File(None)
+) -> Dict[str, Any]:
     """Create a project by uploading the script file. Supports TXT and PDF files. Returns the project id and status."""
     # Validate file type
     script_extension = Path(script.filename).suffix.lower()
@@ -125,28 +129,30 @@ async def create_project(name: str = Form(...), script: UploadFile = File(...), 
     db_manager.update_project_script_path(project_id, str(final_script_path))
     db_manager.update_project_status(project_id, "created")
 
-    storyboard_final_path = None
-    if storyboard:
-        # Validate storyboard file type
-        storyboard_extension = Path(storyboard.filename).suffix.lower()
-        if storyboard_extension not in ['.jpg', '.jpeg', '.png', '.gif', '.bmp']:
-            raise HTTPException(status_code=400, detail="Storyboard file must be an image format (.jpg, .png, etc.)")
-        
-        storyboard_tmp = tmp_dir / storyboard.filename
-        with storyboard_tmp.open("wb") as f:
-            shutil.copyfileobj(storyboard.file, f)
+    storyboard_paths = []
+    if storyboards:
+        for i, storyboard in enumerate(storyboards):
+            # Validate storyboard file type
+            storyboard_extension = Path(storyboard.filename).suffix.lower()
+            if storyboard_extension not in ['.jpg', '.jpeg', '.png', '.gif', '.bmp']:
+                raise HTTPException(status_code=400, detail=f"Storyboard file {storyboard.filename} must be an image format (.jpg, .png, etc.)")
+            
+            storyboard_tmp = tmp_dir / f"{i}_{storyboard.filename}"
+            with storyboard_tmp.open("wb") as f:
+                shutil.copyfileobj(storyboard.file, f)
 
-        storyboard_final_path = project_dir / storyboard.filename
-        shutil.move(str(storyboard_tmp), storyboard_final_path)
+            storyboard_final_path = project_dir / f"{i}_{storyboard.filename}"
+            shutil.move(str(storyboard_tmp), storyboard_final_path)
+            storyboard_paths.append(str(storyboard_final_path))
 
-        # Optionally attach storyboard path to project config
-        db_manager.update_project_config(project_id, {"storyboard_path": str(storyboard_final_path)})
+        # Optionally attach storyboard paths to project config
+        db_manager.update_project_config(project_id, {"storyboard_paths": storyboard_paths})
 
     return {
         "project_id": project_id, 
         "status": "created", 
         "script_type": script_extension,
-        "storyboard": str(storyboard_final_path) if storyboard_final_path else None
+        "storyboards": storyboard_paths
     }
 
 

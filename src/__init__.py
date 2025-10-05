@@ -13,7 +13,7 @@ from .config import config
 from .database import db_manager
 from .script_parser import ScriptParser
 from .character_generator import CharacterGenerator
-from .storyboard_analyzer import StoryboardAnalyzer
+# from .storyboard_analyzer import StoryboardAnalyzer  # Commented out to prevent memory issues
 from .video_generator import VideoGenerator
 
 __all__ = [
@@ -21,6 +21,6 @@ __all__ = [
     'db_manager', 
     'ScriptParser',
     'CharacterGenerator',
-    'StoryboardAnalyzer',
+    # 'StoryboardAnalyzer',  # Commented out to prevent memory issues
     'VideoGenerator'
 ]
